@@ -657,7 +657,11 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
           <Button
             type="button"
             variant="secondary"
-            onClick={() => setFilterSheetOpen(true)}
+            tabIndex={searchOutOfView ? undefined : -1}
+            onClick={() => {
+              if (!searchOutOfView) return;
+              setFilterSheetOpen(true);
+            }}
             aria-haspopup="dialog"
             aria-expanded={filterSheetOpen}
             aria-controls="panel-filtros"
@@ -691,7 +695,11 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
           <Button
             type="button"
             variant="ghost"
-            onClick={scrollToCatalogTopAndFocus}
+            tabIndex={searchOutOfView ? undefined : -1}
+            onClick={() => {
+              if (!searchOutOfView) return;
+              scrollToCatalogTopAndFocus();
+            }}
             aria-label="Ir al buscador"
             className="h-11 w-11 shrink-0 p-0 text-foreground"
           >
@@ -1130,7 +1138,11 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
       <button
         ref={backToTopRef}
         type="button"
-        onClick={scrollToCatalogTopAndFocus}
+        tabIndex={isBackToTopVisible ? undefined : -1}
+        onClick={() => {
+          if (!isBackToTopVisible) return;
+          scrollToCatalogTopAndFocus();
+        }}
         aria-label="Volver arriba"
         aria-hidden={!isBackToTopVisible}
         className={cn(

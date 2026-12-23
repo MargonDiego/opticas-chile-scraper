@@ -127,8 +127,7 @@ const navLinks = [
 </header>
 
 <script>
-  import { handleHomeLinkClick } from "@/lib/scroll-to-top";
-  import { createScrollLockController } from "@/lib/scroll-lock";
+  import { initNavbarMenu } from "@/lib/navbar-menu";
 
   const boton = document.querySelector<HTMLButtonElement>("#boton-menu");
   const panel = document.querySelector<HTMLElement>("#menu-movil");
@@ -136,50 +135,13 @@ const navLinks = [
   const iconoCerrar = document.querySelector<SVGElement>("#icono-cerrar");
   const logoInicio = document.querySelector<HTMLAnchorElement>("#logo-inicio");
 
-  // Guard against the bundled script running twice (Astro HMR).
-  if (boton && panel && iconoMenu && iconoCerrar && !boton.dataset.bound) {
-    boton.dataset.bound = "true";
-    const scrollLock = createScrollLockController();
-
-    const setOpen = (open: boolean): void => {
-      boton?.setAttribute("aria-expanded", String(open));
-      boton?.setAttribute("aria-label", open ? "Cerrar menú" : "Abrir menú");
-      panel?.classList.toggle("hidden", !open);
-      iconoMenu?.classList.toggle("hidden", open);
-      iconoCerrar?.classList.toggle("hidden", !open);
-      scrollLock.setLocked(open);
-    };
-
-    const desktopMql = window.matchMedia("(min-width: 1024px)");
-    desktopMql.addEventListener("change", (event) => {
-      if (event.matches && boton.getAttribute("aria-expanded") === "true") {
-        setOpen(false);
-      }
+  if (boton && panel && iconoMenu && iconoCerrar) {
+    initNavbarMenu({
+      button: boton,
+      panel,
+      iconMenu: iconoMenu,
+      iconClose: iconoCerrar,
+      homeLink: logoInicio,
     });
-
-    boton.addEventListener("click", () => {
-      setOpen(boton.getAttribute("aria-expanded") !== "true");
-    });
-
-    panel.addEventListener("click", (event) => {
-      const target = event.target;
-      if (target instanceof Element && target.closest("a")) setOpen(false);
-    });
-
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && boton.getAttribute("aria-expanded") === "true") {
-        setOpen(false);
-        boton.focus();
-      }
-    });
-
-    if (logoInicio && !logoInicio.dataset.bound) {
-      logoInicio.dataset.bound = "true";
-      logoInicio.addEventListener("click", (event) => {
-        handleHomeLinkClick(event, logoInicio, () => {
-          if (boton.getAttribute("aria-expanded") === "true") setOpen(false);
-        });
-      });
-    }
   }
 </script>

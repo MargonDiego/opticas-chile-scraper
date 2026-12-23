@@ -111,4 +111,43 @@ describe("createScrollLockController", () => {
     otherUnlock();
     expect(document.documentElement.style.overflow).toBe("auto");
   });
+
+  it("S21c: cross-component overlap released in reverse and interleaved order restores pre-existing overflow only after the last release", () => {
+    document.documentElement.style.overflow = "scroll";
+    document.body.style.overflow = "auto";
+
+    // Reverse order: sheet -> dialog -> navbar, release navbar -> dialog -> sheet.
+    const unlockSheet = lockScroll();
+    const unlockDialog = lockScroll();
+    const navbar = createScrollLockController();
+    navbar.setLocked(true);
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("auto");
+
+    navbar.setLocked(false);
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    unlockDialog();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    unlockSheet();
+    expect(document.documentElement.style.overflow).toBe("scroll");
+    expect(document.body.style.overflow).toBe("auto");
+
+    // Interleaved order: sheet opens -> dialog opens -> sheet closes -> navbar opens -> dialog closes -> navbar closes.
+    const sheet2 = lockScroll();
+    const dialog2 = lockScroll();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    sheet2();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    navbar.setLocked(true);
+    dialog2();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+
+    navbar.setLocked(false);
+    expect(document.documentElement.style.overflow).toBe("scroll");
+    expect(document.body.style.overflow).toBe("auto");
+  });
 });
