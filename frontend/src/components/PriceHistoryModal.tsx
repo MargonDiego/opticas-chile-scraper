@@ -107,69 +107,112 @@ function storeLabel(store?: string | null): string {
   return STORE_LABELS[store.toLowerCase()] ?? store;
 }
 
+function isValidPrice(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1000;
+}
+
+function isPositivePrice(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
 export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Props) {
   const [loading, setLoading] = useState(true);
   const [product, setProduct] = useState<ProductDetail | null>(null);
   const [comparison, setComparison] = useState<ProductComparisonResponse | null>(null);
   const [hoveredPoint, setHoveredPoint] = useState<ChartPoint | null>(null);
   const [activeTab, setActiveTab] = useState<"history" | "compare">("history");
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!productId) return;
+
+    const controller = new AbortController();
+    let active = true;
+
     setLoading(true);
+    setProduct(null);
+    setComparison(null);
     setHoveredPoint(null);
     setActiveTab("history");
 
+    const scrollContainer = contentRef.current?.closest(".overflow-y-auto");
+    if (scrollContainer) {
+      scrollContainer.scrollTop = 0;
+    }
+
     const headers = { "X-API-Key": apiKey };
 
+    const fetchJson = async <T,>(url: string): Promise<T | null> => {
+      try {
+        const res = await fetch(url, { headers, signal: controller.signal });
+        if (!res.ok) return null;
+        return (await res.json()) as T;
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          console.error("Error fetching product history & comparison:", err);
+        }
+        return null;
+      }
+    };
+
     Promise.all([
-      fetch(`${apiBaseUrl}/api/products/${productId}`, { headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-      fetch(`${apiBaseUrl}/api/products/${productId}/compare`, { headers }).then((r) =>
-        r.ok ? r.json() : null
-      ),
-    ])
-      .then(([prodData, compData]) => {
-        setProduct(prodData);
-        setComparison(compData);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Error fetching product history & comparison:", err);
-        setLoading(false);
-      });
+      fetchJson<ProductDetail>(`${apiBaseUrl}/api/products/${productId}`),
+      fetchJson<ProductComparisonResponse>(`${apiBaseUrl}/api/products/${productId}/compare`),
+    ]).then(([prodData, compData]) => {
+      if (!active || controller.signal.aborted) return;
+      setProduct(prodData);
+      setComparison(compData);
+      setLoading(false);
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [productId, apiBaseUrl, apiKey]);
 
   // Process timeline data for the SVG chart (discard corrupt < $1.000 CLP snapshots)
-  const snapshots = (product?.price_snapshots || [])
-    .filter((s) => (s.price_discount || s.price_normal) >= 1000)
+  const rawSnapshots = Array.isArray(product?.price_snapshots) ? product.price_snapshots : [];
+  const snapshots = rawSnapshots
+    .filter((s) => {
+      const effective = isValidPrice(s.price_discount)
+        ? s.price_discount
+        : isValidPrice(s.price_normal)
+        ? s.price_normal
+        : 0;
+      return effective >= 1000 && !Number.isNaN(new Date(s.scraped_at).getTime());
+    })
     .slice()
     .sort(
       (a, b) => new Date(a.scraped_at).getTime() - new Date(b.scraped_at).getTime()
     );
 
-  const chartPoints: ChartPoint[] = snapshots.map((s) => ({
-    date: new Date(s.scraped_at),
-    dateStr: new Date(s.scraped_at).toLocaleDateString("es-CL", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
-    priceNormal: s.price_normal,
-    priceDiscount: s.price_discount,
-    effectivePrice: s.price_discount || s.price_normal,
-    discountPct: s.discount_percentage,
-    isInStock: s.is_in_stock,
-  }));
+  const chartPoints: ChartPoint[] = snapshots.map((s) => {
+    const effectivePrice = isValidPrice(s.price_discount)
+      ? s.price_discount
+      : s.price_normal;
+    return {
+      date: new Date(s.scraped_at),
+      dateStr: new Date(s.scraped_at).toLocaleDateString("es-CL", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+      priceNormal: s.price_normal,
+      priceDiscount: isValidPrice(s.price_discount) ? s.price_discount : null,
+      effectivePrice,
+      discountPct: s.discount_percentage,
+      isInStock: s.is_in_stock,
+    };
+  });
 
   const allEffectivePrices = chartPoints.map((p) => p.effectivePrice);
   const minHistoricalPrice = allEffectivePrices.length > 0 ? Math.min(...allEffectivePrices) : 0;
   const maxHistoricalPrice = allEffectivePrices.length > 0 ? Math.max(...allEffectivePrices) : 0;
   const currentEffectivePrice =
-    product?.current_price_discount ||
-    product?.current_price_normal ||
+    (isValidPrice(product?.current_price_discount) ? product.current_price_discount : undefined) ??
+    (isValidPrice(product?.current_price_normal) ? product.current_price_normal : undefined) ??
     (chartPoints.length > 0 ? chartPoints[chartPoints.length - 1].effectivePrice : 0);
 
   const isCurrentAtAllTimeLow =
@@ -178,26 +221,31 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
   const isInStock = product ? product.current_in_stock !== false : false;
 
   const hasDiscount = Boolean(
-    product?.current_price_discount &&
-      product?.current_price_normal &&
+    isValidPrice(product?.current_price_discount) &&
+      isValidPrice(product?.current_price_normal) &&
       product.current_price_discount < product.current_price_normal
   );
 
   // The row the reader is currently looking at, and the cheapest row next to it.
-  const currentMatch = comparison?.matches?.find((m) => m.product_id === product?.id);
-  const currentPrice = currentMatch?.effective_price ?? currentEffectivePrice;
+  const comparisonMatches = Array.isArray(comparison?.matches) ? comparison.matches : [];
+  const currentMatch = comparisonMatches.find((m) => m.product_id === product?.id);
+  const currentPrice = isPositivePrice(currentMatch?.effective_price)
+    ? currentMatch.effective_price
+    : currentEffectivePrice;
 
-  const cheapestMatch = (comparison?.matches || []).reduce<
-    StorePriceMatch | undefined
-  >((best, match) => {
-    if (!best) return match;
-    return (match.effective_price ?? Infinity) < (best.effective_price ?? Infinity)
-      ? match
-      : best;
-  }, undefined);
+  const cheapestMatch = comparisonMatches.reduce<StorePriceMatch | undefined>(
+    (best, match) => {
+      if (!isPositivePrice(match.effective_price)) return best;
+      if (!best) return match;
+      return match.effective_price < (best.effective_price ?? Infinity)
+        ? match
+        : best;
+    },
+    undefined
+  );
 
   const savingsVsCurrent =
-    cheapestMatch && currentPrice && cheapestMatch.effective_price
+    cheapestMatch && isPositivePrice(currentPrice) && isPositivePrice(cheapestMatch.effective_price)
       ? currentPrice - cheapestMatch.effective_price
       : 0;
 
@@ -308,6 +356,7 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
       }
     >
 
+      <div ref={contentRef}>
       {loading ? (
         <div className="flex flex-col items-center justify-center gap-3 py-16 text-muted-foreground">
           <div
@@ -337,7 +386,7 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
             )}
             <div className="min-w-0">
               <StoreBadge store={product.store} />
-              <p className="mt-0.5 text-body-sm text-muted-foreground">{product.brand}</p>
+              <p className="mt-0.5 text-body-sm text-muted-foreground break-words">{product.brand}</p>
             </div>
           </div>
 
@@ -482,7 +531,9 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
               <ul className="mt-2 divide-y divide-border">
                 {snapshots.map((snap, idx) => {
                   const isDiscount = Boolean(
-                    snap.price_discount && snap.price_discount < snap.price_normal
+                    isValidPrice(snap.price_discount) &&
+                      isValidPrice(snap.price_normal) &&
+                      snap.price_discount < snap.price_normal
                   );
                   const dateFormatted = new Date(snap.scraped_at).toLocaleString("es-CL", {
                     dateStyle: "medium",
@@ -525,9 +576,11 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
                               <span className="text-body-sm tabular-nums text-muted-foreground line-through">
                                 {formatCLP(snap.price_normal)}
                               </span>
-                              <span className="rounded-sm bg-success-tint px-1.5 py-0.5 text-body-sm font-semibold tabular-nums text-success-foreground">
-                                -{snap.discount_percentage}%
-                              </span>
+                              {snap.discount_percentage != null && snap.discount_percentage > 0 && (
+                                <span className="rounded-sm bg-success-tint px-1.5 py-0.5 text-body-sm font-semibold tabular-nums text-success-foreground">
+                                  -{snap.discount_percentage}%
+                                </span>
+                              )}
                             </div>
                           </div>
                         ) : (
@@ -575,23 +628,24 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
 
             <section>
               <h3 className="text-label text-muted-foreground">
-                Comparativa por óptica ({comparison?.matches.length || 0})
+                Comparativa por óptica ({comparisonMatches.length})
               </h3>
 
-              {comparison?.matches && comparison.matches.length > 0 ? (
+              {comparisonMatches.length > 0 ? (
                 <ul className="mt-2 divide-y divide-border">
-                  {comparison.matches.map((item, idx) => {
+                  {comparisonMatches.map((item, idx) => {
                     const isCheapest =
-                      comparison.lowest_price !== undefined &&
+                      isPositivePrice(item.effective_price) &&
+                      comparison?.lowest_price !== undefined &&
                       item.effective_price === comparison.lowest_price;
                     const isCurrentBase = item.product_id === product.id;
                     const savings =
-                      currentPrice && item.effective_price
+                      isPositivePrice(currentPrice) && isPositivePrice(item.effective_price)
                         ? currentPrice - item.effective_price
                         : 0;
                     const itemHasDiscount = Boolean(
-                      item.price_discount &&
-                        item.price_normal &&
+                      isValidPrice(item.price_discount) &&
+                        isValidPrice(item.price_normal) &&
                         item.price_discount < item.price_normal
                     );
 
@@ -620,7 +674,7 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
                             )}
                           </div>
 
-                          <p className="mt-1 text-title text-foreground">{item.model_name}</p>
+                          <p className="mt-1 text-title text-foreground break-words">{item.model_name}</p>
 
                           <p
                             className={`mt-0.5 inline-flex items-center gap-1.5 text-body-sm ${
@@ -679,6 +733,7 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
           No se pudo cargar la información del producto.
         </p>
       )}
+      </div>
     </Dialog>
   );
 }
