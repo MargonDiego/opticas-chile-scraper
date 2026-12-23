@@ -26,6 +26,7 @@ interface Props {
 function resolveImageUrl(url?: string, store?: string): string | undefined {
   if (!url || typeof url !== "string") return undefined;
   const trimmed = url.trim();
+  if (!trimmed) return undefined;
   if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
   if (trimmed.startsWith("//")) return `https:${trimmed}`;
 

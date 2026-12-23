@@ -142,6 +142,12 @@ export function AdvisorChatWidget({ apiBaseUrl, apiKey }: Props) {
     } else if (!isOpen && el.open) {
       el.close();
     }
+    if (!isOpen && abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+      setLoading(false);
+      setStatus("");
+    }
   }, [isOpen]);
 
   // Escape is native: the browser fires `cancel`, we mirror it to the state.
@@ -207,6 +213,7 @@ export function AdvisorChatWidget({ apiBaseUrl, apiKey }: Props) {
     };
 
     const handleStreamEvent = (event: string, data: unknown) => {
+      if (controller.signal.aborted) return;
       switch (event) {
         case "products": {
           // Product cards land here first — before any prose exists.
@@ -315,9 +322,9 @@ export function AdvisorChatWidget({ apiBaseUrl, apiKey }: Props) {
         }
       };
 
-      while (!finished) {
+      while (!finished && !controller.signal.aborted) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || controller.signal.aborted) break;
         buffer += decoder.decode(value, { stream: true });
         drainBuffer();
       }
@@ -326,9 +333,10 @@ export function AdvisorChatWidget({ apiBaseUrl, apiKey }: Props) {
       // that last flush completed, then release the stream's underlying lock
       // whether we finished cleanly or the server hung up early.
       buffer += decoder.decode();
-      if (!finished) drainBuffer();
+      if (!finished && !controller.signal.aborted) drainBuffer();
       await reader.cancel();
 
+      if (controller.signal.aborted) return;
       if (!finished) {
         throw new Error("The stream ended before the answer was complete.");
       }
