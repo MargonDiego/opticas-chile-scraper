@@ -45,49 +45,75 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+interface ObservedEntry {
+  element: Element;
+  callback: IntersectionObserverCallback;
+}
+
+let observedEntries: ObservedEntry[] = [];
 let lastIntersectionCallback: IntersectionObserverCallback | null = null;
 
 class MockIntersectionObserver {
+  private callback: IntersectionObserverCallback;
   constructor(callback: IntersectionObserverCallback) {
+    this.callback = callback;
     lastIntersectionCallback = callback;
   }
-  observe = vi.fn();
+  observe = vi.fn((element: Element) => {
+    observedEntries.push({ element, callback: this.callback });
+  });
   unobserve = vi.fn();
   disconnect = vi.fn();
 }
 
-function setupMatchMedia(initialMatches = false) {
+function triggerIntersection(element: Element, isIntersecting: boolean) {
+  const match = observedEntries.filter((entry) => entry.element === element).at(-1);
+  if (!match) {
+    throw new Error(`No IntersectionObserver registered for element: ${element.tagName}`);
+  }
+  match.callback(
+    [{ target: element, isIntersecting } as IntersectionObserverEntry],
+    {} as IntersectionObserver
+  );
+}
+
+function setupMatchMedia(
+  initialMatches = false,
+  options: { reducedMotion?: boolean } = {}
+) {
   const listeners = new Set<(event: MediaQueryListEvent) => void>();
   let matches = initialMatches;
 
-  const mql = {
-    media: "(min-width: 1024px)",
-    get matches() {
-      return matches;
-    },
-    onchange: null,
-    addEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
-      if (type === "change") listeners.add(cb);
-    }),
-    removeEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
-      if (type === "change") listeners.delete(cb);
-    }),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(),
+  const createMql = (query: string) => {
+    const isReducedMotion = query.includes("prefers-reduced-motion");
+    return {
+      media: query,
+      get matches() {
+        return isReducedMotion ? Boolean(options.reducedMotion) : matches;
+      },
+      onchange: null,
+      addEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
+        if (type === "change" && !isReducedMotion) listeners.add(cb);
+      }),
+      removeEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
+        if (type === "change" && !isReducedMotion) listeners.delete(cb);
+      }),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    };
   };
 
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     configurable: true,
-    value: vi.fn(() => mql),
+    value: vi.fn((query: string) => createMql(query)),
   });
 
   return {
-    mql,
     setMatches(next: boolean) {
       matches = next;
-      const event = { matches: next, media: mql.media } as MediaQueryListEvent;
+      const event = { matches: next, media: "(min-width: 1024px)" } as MediaQueryListEvent;
       for (const listener of listeners) listener(event);
     },
   };
@@ -95,6 +121,7 @@ function setupMatchMedia(initialMatches = false) {
 
 describe("CatalogExplorer", () => {
   beforeEach(() => {
+    observedEntries = [];
     lastIntersectionCallback = null;
     // jsdom does not implement showModal/close on HTMLDialogElement or IntersectionObserver.
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
@@ -104,6 +131,9 @@ describe("CatalogExplorer", () => {
       this.removeAttribute("open");
     });
     vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    Object.defineProperty(window, "innerHeight", { writable: true, configurable: true, value: 800 });
+    Object.defineProperty(window, "scrollY", { writable: true, configurable: true, value: 0 });
+    window.scrollTo = vi.fn();
     setupMatchMedia(false);
     document.documentElement.style.overflow = "";
     document.body.style.overflow = "";
@@ -577,5 +607,141 @@ describe("CatalogExplorer", () => {
     expect(classes).toContain("after:absolute");
     expect(classes).toContain("after:-inset-2");
     expect(classes).toContain("after:content-['']");
+  });
+
+  it("S11: hides the compact mobile filter bar while search is visible and shows it when search leaves view", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "25" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const searchSection = screen.getByRole("region", { name: "Buscar en el catálogo" });
+    expect(screen.queryByRole("region", { name: "Filtros rápidos fijos" })).not.toBeInTheDocument();
+
+    // Search section scrolls out of view.
+    act(() => {
+      triggerIntersection(searchSection, false);
+    });
+
+    const compactBar = screen.getByRole("region", { name: "Filtros rápidos fijos" });
+    const barClasses = compactBar.className.split(/\s+/);
+    expect(barClasses).toContain("lg:hidden");
+    expect(barClasses).toContain("z-30");
+    expect(barClasses).toContain("fixed");
+
+    expect(within(compactBar).getByText(/25/)).toBeInTheDocument();
+
+    // Opens the same bottom sheet.
+    fireEvent.click(within(compactBar).getByRole("button", { name: /Filtros/i }));
+    const dialog = document.getElementById("panel-filtros") as HTMLDialogElement;
+    expect(dialog.open).toBe(true);
+
+    // Close sheet and verify search button scrolls to top and focuses search input.
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar filtros" }));
+    const searchInput = screen.getByRole("textbox", { name: "Buscar en el catálogo" });
+    const focusSpy = vi.spyOn(searchInput, "focus");
+    fireEvent.click(within(compactBar).getByRole("button", { name: /Ir al buscador|Buscar/i }));
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+
+    // Search section returns to view -> compact bar disappears.
+    act(() => {
+      triggerIntersection(searchSection, true);
+    });
+    expect(screen.queryByRole("region", { name: "Filtros rápidos fijos" })).not.toBeInTheDocument();
+  });
+
+  it("S12: makes the desktop filter sidebar sticky with top offset, max-height, and vertical scroll", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const aside = screen.getByRole("complementary", { name: "Filtros del catálogo" });
+    const classes = aside.className.split(/\s+/);
+    expect(classes).toContain("lg:sticky");
+    expect(classes.some((c) => c.startsWith("lg:top-"))).toBe(true);
+    expect(classes.some((c) => c.startsWith("lg:max-h-"))).toBe(true);
+    expect(classes.some((c) => c === "overflow-y-auto" || c === "lg:overflow-y-auto")).toBe(true);
+  });
+
+  it("S13: shows back-to-top only above 1.5x viewport height, hides it when sheet is open, and scrolls/focuses smoothly", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    // Below threshold (800 * 1.5 = 1200).
+    act(() => {
+      Object.defineProperty(window, "scrollY", { writable: true, configurable: true, value: 1200 });
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.queryByRole("button", { name: "Volver arriba" })).not.toBeInTheDocument();
+
+    // Above threshold.
+    act(() => {
+      Object.defineProperty(window, "scrollY", { writable: true, configurable: true, value: 1201 });
+      window.dispatchEvent(new Event("scroll"));
+    });
+    const backBtn = screen.getByRole("button", { name: "Volver arriba" });
+    const btnClasses = backBtn.className.split(/\s+/);
+    expect(btnClasses.some((c) => c === "h-11" || c === "min-h-11")).toBe(true);
+    expect(btnClasses.some((c) => c === "w-11" || c === "min-w-11")).toBe(true);
+    expect(btnClasses).toContain("focus-visible:ring-2");
+
+    // Hidden while filter sheet is open.
+    fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
+    expect(screen.queryByRole("button", { name: "Volver arriba" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar filtros" }));
+    const visibleAgain = screen.getByRole("button", { name: "Volver arriba" });
+
+    // Click scrolls smoothly and focuses search input without extra scroll.
+    const searchInput = screen.getByRole("textbox", { name: "Buscar en el catálogo" });
+    const focusSpy = vi.spyOn(searchInput, "focus");
+    fireEvent.click(visibleAgain);
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("S13: uses instant scroll on back-to-top when prefers-reduced-motion is reduce", async () => {
+    setupMatchMedia(false, { reducedMotion: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    act(() => {
+      Object.defineProperty(window, "scrollY", { writable: true, configurable: true, value: 1500 });
+      window.dispatchEvent(new Event("scroll"));
+    });
+
+    const backBtn = screen.getByRole("button", { name: "Volver arriba" });
+    const searchInput = screen.getByRole("textbox", { name: "Buscar en el catálogo" });
+    const focusSpy = vi.spyOn(searchInput, "focus");
+    fireEvent.click(backBtn);
+
+    expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
   });
 });

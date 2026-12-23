@@ -5,6 +5,7 @@ import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { Select } from "./ui/select";
 import {
+  ArrowUp,
   Search,
   MessageSquare,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { cn, focusRing, formatPriceFreshness } from "@/lib/utils";
+import { scrollToTop } from "@/lib/scroll-to-top";
 
 interface Props {
   apiBaseUrl: string;
@@ -222,10 +224,15 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
   const [sortBy, setSortBy] = useState<SortBy>("price-asc");
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [searchOutOfView, setSearchOutOfView] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const [anyExternalDialogOpen, setAnyExternalDialogOpen] = useState(false);
 
   // In-memory query cache for instant tab/filter switching
   const cacheRef = useRef<Map<string, { products: Product[]; totalCount: number }>>(new Map());
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const searchSectionRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   // A slow earlier response must never overwrite a newer one.
   const abortRef = useRef<AbortController | null>(null);
   const sheetRef = useRef<HTMLDialogElement | null>(null);
@@ -473,6 +480,64 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     return () => el.removeEventListener("cancel", handleCancel);
   }, []);
 
+  // Sticky compact mobile filter bar: show only after search section leaves view.
+  useEffect(() => {
+    const el = searchSectionRef.current;
+    if (!el || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const first = entries[0];
+        if (first) setSearchOutOfView(!first.isIntersecting);
+      },
+      { threshold: 0 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Floating back-to-top button: visible only after scrolling > 1.5 viewport heights.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const updateBackToTop = () => {
+      setShowBackToTop(window.scrollY > window.innerHeight * 1.5);
+    };
+    updateBackToTop();
+    window.addEventListener("scroll", updateBackToTop, { passive: true });
+    window.addEventListener("resize", updateBackToTop, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", updateBackToTop);
+      window.removeEventListener("resize", updateBackToTop);
+    };
+  }, []);
+
+  // Hide back-to-top while any external <dialog> (history modal, advisor chat) is open.
+  // The filter sheet (#panel-filtros) is already tracked synchronously by filterSheetOpen.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver !== "function") return;
+    let lastOpen = document.querySelector("dialog[open]:not(#panel-filtros)") !== null;
+    setAnyExternalDialogOpen(lastOpen);
+    const checkDialogs = () => {
+      const next = document.querySelector("dialog[open]:not(#panel-filtros)") !== null;
+      if (next !== lastOpen) {
+        lastOpen = next;
+        setAnyExternalDialogOpen(next);
+      }
+    };
+    const observer = new MutationObserver(checkDialogs);
+    observer.observe(document.body, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open"],
+      childList: true,
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  const scrollToCatalogTopAndFocus = useCallback(() => {
+    scrollToTop();
+    searchInputRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     fetchProducts(false);
@@ -540,11 +605,71 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     hasActiveFilters,
   };
 
+  const isAnyDialogOpen = filterSheetOpen || activeHistoryId !== null || anyExternalDialogOpen;
+
   return (
     <div className="space-y-8 sm:space-y-10">
+      {/* Compact pinned filter bar — below 1024px once the search section scrolls out of view. */}
+      {searchOutOfView && (
+        <div
+          role="region"
+          aria-label="Filtros rápidos fijos"
+          className={cn(
+            "fixed inset-x-0 top-[calc(3.5rem+1px+env(safe-area-inset-top,0px))] sm:top-[calc(4rem+1px+env(safe-area-inset-top,0px))]",
+            "z-30 h-14 border-b border-border bg-card lg:hidden"
+          )}
+        >
+          <div className="container flex h-full items-center justify-between gap-2 px-3 sm:px-6">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setFilterSheetOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={filterSheetOpen}
+              aria-controls="panel-filtros"
+              className="h-11 shrink-0 px-3"
+            >
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              <span>Filtros</span>
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-sm bg-accent px-1 text-label tabular-nums text-accent-foreground">
+                  <span className="sr-only">
+                    {activeFilterCount} {activeFilterCount === 1 ? "filtro activo" : "filtros activos"}
+                  </span>
+                  <span aria-hidden="true">{activeFilterCount}</span>
+                </span>
+              )}
+            </Button>
+
+            <p className="min-w-0 truncate text-xs font-medium text-muted-foreground">
+              {loading ? (
+                "Consultando..."
+              ) : (
+                <>
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {totalCount.toLocaleString("es-CL")}
+                  </span>{" "}
+                  {totalCount === 1 ? "modelo" : "modelos"}
+                </>
+              )}
+            </p>
+
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={scrollToCatalogTopAndFocus}
+              aria-label="Ir al buscador"
+              className="h-11 w-11 shrink-0 p-0 text-foreground"
+            >
+              <Search className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* 1. Search surface — the hero. It sits directly on the canvas and
           reads as a continuation of the heading above it. */}
-      <section aria-label="Buscar en el catálogo" className="space-y-4">
+      <section ref={searchSectionRef} aria-label="Buscar en el catálogo" className="space-y-4">
         <form
           onSubmit={handleSearchSubmit}
           className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
@@ -555,6 +680,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
               aria-hidden="true"
             />
             <Input
+              ref={searchInputRef}
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -778,7 +904,10 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
 
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-8">
           {/* Inline filter panel from 1024px up. */}
-          <aside className="hidden w-64 shrink-0 lg:block" aria-label="Filtros del catálogo">
+          <aside
+            className="hidden w-64 shrink-0 lg:block lg:sticky lg:top-[5.5rem] lg:max-h-[calc(100dvh-6.5rem)] lg:overflow-y-auto"
+            aria-label="Filtros del catálogo"
+          >
             <FilterPanel {...filterPanelProps} />
           </aside>
 
@@ -962,6 +1091,24 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
         apiBaseUrl={apiBaseUrl}
         apiKey={apiKey}
       />
+
+      {/* Back to top button — stacked above the chat FAB on the bottom right. */}
+      {showBackToTop && !isAnyDialogOpen && (
+        <button
+          type="button"
+          onClick={scrollToCatalogTopAndFocus}
+          aria-label="Volver arriba"
+          className={cn(
+            "fixed bottom-[calc(max(1rem,env(safe-area-inset-bottom))+52px+0.75rem)] right-[calc(max(1rem,env(safe-area-inset-right))+0.25rem)]",
+            "z-30 flex h-11 w-11 items-center justify-center rounded-full",
+            "border border-border bg-card text-foreground shadow-sm",
+            "transition-colors duration-fast ease-out hover:bg-muted",
+            focusRing
+          )}
+        >
+          <ArrowUp className="h-5 w-5" aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }

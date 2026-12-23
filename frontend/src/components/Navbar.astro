@@ -10,6 +10,7 @@ const navLinks = [
   <div class="container flex h-14 sm:h-16 items-center justify-between gap-3">
     <!-- Brand -->
     <a
+      id="logo-inicio"
       href="/"
       aria-label="Ópticas Chile, ir al inicio"
       class="flex min-h-11 items-center gap-2 rounded-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
@@ -126,10 +127,13 @@ const navLinks = [
 </header>
 
 <script>
+  import { handleHomeLinkClick } from "@/lib/scroll-to-top";
+
   const boton = document.querySelector<HTMLButtonElement>("#boton-menu");
   const panel = document.querySelector<HTMLElement>("#menu-movil");
   const iconoMenu = document.querySelector<SVGElement>("#icono-menu");
   const iconoCerrar = document.querySelector<SVGElement>("#icono-cerrar");
+  const logoInicio = document.querySelector<HTMLAnchorElement>("#logo-inicio");
 
   // Guard against the bundled script running twice (Astro HMR).
   if (boton && panel && iconoMenu && iconoCerrar && !boton.dataset.bound) {
@@ -159,5 +163,14 @@ const navLinks = [
         boton.focus();
       }
     });
+
+    if (logoInicio && !logoInicio.dataset.bound) {
+      logoInicio.dataset.bound = "true";
+      logoInicio.addEventListener("click", (event) => {
+        handleHomeLinkClick(event, logoInicio, () => {
+          if (boton.getAttribute("aria-expanded") === "true") setOpen(false);
+        });
+      });
+    }
   }
 </script>
