@@ -128,6 +128,7 @@ const navLinks = [
 
 <script>
   import { handleHomeLinkClick } from "@/lib/scroll-to-top";
+  import { createScrollLockController } from "@/lib/scroll-lock";
 
   const boton = document.querySelector<HTMLButtonElement>("#boton-menu");
   const panel = document.querySelector<HTMLElement>("#menu-movil");
@@ -138,6 +139,7 @@ const navLinks = [
   // Guard against the bundled script running twice (Astro HMR).
   if (boton && panel && iconoMenu && iconoCerrar && !boton.dataset.bound) {
     boton.dataset.bound = "true";
+    const scrollLock = createScrollLockController();
 
     const setOpen = (open: boolean): void => {
       boton?.setAttribute("aria-expanded", String(open));
@@ -145,8 +147,15 @@ const navLinks = [
       panel?.classList.toggle("hidden", !open);
       iconoMenu?.classList.toggle("hidden", open);
       iconoCerrar?.classList.toggle("hidden", !open);
-      document.body.classList.toggle("overflow-hidden", open);
+      scrollLock.setLocked(open);
     };
+
+    const desktopMql = window.matchMedia("(min-width: 1024px)");
+    desktopMql.addEventListener("change", (event) => {
+      if (event.matches && boton.getAttribute("aria-expanded") === "true") {
+        setOpen(false);
+      }
+    });
 
     boton.addEventListener("click", () => {
       setOpen(boton.getAttribute("aria-expanded") !== "true");

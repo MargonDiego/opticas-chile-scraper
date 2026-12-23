@@ -1,6 +1,7 @@
 import * as React from "react";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { lockScroll } from "@/lib/scroll-lock";
 
 const DialogContext = React.createContext<{
   titleId: string;
@@ -58,14 +59,7 @@ export function Dialog({
   // the page behind the modal.
   React.useEffect(() => {
     if (!open) return;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
-    const prevBodyOverflow = document.body.style.overflow;
-    document.documentElement.style.overflow = "hidden";
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      document.body.style.overflow = prevBodyOverflow;
-    };
+    return lockScroll();
   }, [open]);
 
   // Escape is native: the browser fires `cancel`, we mirror it to the parent.

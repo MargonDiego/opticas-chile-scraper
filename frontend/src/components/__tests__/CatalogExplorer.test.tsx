@@ -308,7 +308,7 @@ describe("CatalogExplorer", () => {
     }
   });
 
-  it("S7: locks document scroll when the filter bottom sheet opens and restores it on close", async () => {
+  it("S7/S16: locks html scroll only (never body) when the filter bottom sheet opens and restores it on close", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
@@ -324,7 +324,7 @@ describe("CatalogExplorer", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
     expect(document.documentElement.style.overflow).toBe("hidden");
-    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("scroll");
 
     fireEvent.click(screen.getByRole("button", { name: "Cerrar filtros" }));
     expect(document.documentElement.style.overflow).toBe("auto");
@@ -743,5 +743,136 @@ describe("CatalogExplorer", () => {
 
     expect(window.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "instant" });
     expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("S17: syncs open state and unlocks scroll when native dialog close event fires", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    document.documentElement.style.overflow = "auto";
+    document.body.style.overflow = "scroll";
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const openBtn = screen.getByRole("button", { name: "Filtros" });
+    fireEvent.click(openBtn);
+
+    const dialog = document.getElementById("panel-filtros") as HTMLDialogElement;
+    expect(openBtn).toHaveAttribute("aria-expanded", "true");
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("scroll");
+
+    // Simulate a native dialog close (without going through React's close button or cancel).
+    act(() => {
+      dialog.removeAttribute("open");
+      dialog.dispatchEvent(new Event("close"));
+    });
+
+    expect(openBtn).toHaveAttribute("aria-expanded", "false");
+    expect(document.documentElement.style.overflow).toBe("auto");
+    expect(document.body.style.overflow).toBe("scroll");
+  });
+
+  it("S18: keeps the compact mobile bar mounted with inert + aria-hidden when hidden and reduced-motion transitions", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "25" } })
+      )
+    );
+
+    const { container } = render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const searchSection = screen.getByRole("region", { name: "Buscar en el catálogo" });
+    const compactBar = container.querySelector(
+      '[aria-label="Filtros rápidos fijos"]'
+    ) as HTMLElement;
+
+    // Hidden initially: stays mounted, inert, aria-hidden, and not clickable.
+    expect(compactBar).toBeInTheDocument();
+    expect(compactBar).toHaveAttribute("aria-hidden", "true");
+    expect(compactBar).toHaveAttribute("inert");
+
+    const initialClasses = compactBar.className.split(/\s+/);
+    expect(initialClasses).toContain("duration-base");
+    expect(initialClasses).toContain("ease-out");
+    expect(initialClasses).toContain("opacity-0");
+    expect(initialClasses).toContain("pointer-events-none");
+    expect(
+      initialClasses.some((c) => c === "motion-reduce:transition-opacity" || c === "motion-reduce:transform-none")
+    ).toBe(true);
+    expect(initialClasses).toContain("motion-reduce:translate-y-0");
+
+    // Visible once search scrolls out of view.
+    act(() => {
+      triggerIntersection(searchSection, false);
+    });
+    expect(compactBar).not.toHaveAttribute("aria-hidden", "true");
+    expect(compactBar).not.toHaveAttribute("inert");
+    const visibleClasses = compactBar.className.split(/\s+/);
+    expect(visibleClasses).toContain("opacity-100");
+    expect(visibleClasses).toContain("translate-y-0");
+    expect(visibleClasses).toContain("pointer-events-auto");
+
+    // Hidden again when search returns to view.
+    act(() => {
+      triggerIntersection(searchSection, true);
+    });
+    expect(compactBar).toBeInTheDocument();
+    expect(compactBar).toHaveAttribute("aria-hidden", "true");
+    expect(compactBar).toHaveAttribute("inert");
+  });
+
+  it("S19: keeps the back-to-top button mounted with inert + aria-hidden when hidden and reduced-motion transitions", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    const { container } = render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const backBtn = container.querySelector('[aria-label="Volver arriba"]') as HTMLElement;
+
+    // Hidden initially: stays mounted, inert, aria-hidden, and not clickable.
+    expect(backBtn).toBeInTheDocument();
+    expect(backBtn).toHaveAttribute("aria-hidden", "true");
+    expect(backBtn).toHaveAttribute("inert");
+
+    const initialClasses = backBtn.className.split(/\s+/);
+    expect(initialClasses).toContain("duration-base");
+    expect(initialClasses).toContain("ease-out");
+    expect(initialClasses).toContain("opacity-0");
+    expect(initialClasses).toContain("pointer-events-none");
+    expect(
+      initialClasses.some((c) => c === "motion-reduce:transition-opacity" || c === "motion-reduce:transform-none")
+    ).toBe(true);
+    expect(initialClasses).toContain("motion-reduce:translate-y-0");
+
+    // Visible above scroll threshold.
+    act(() => {
+      Object.defineProperty(window, "scrollY", { writable: true, configurable: true, value: 1300 });
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(backBtn).not.toHaveAttribute("aria-hidden", "true");
+    expect(backBtn).not.toHaveAttribute("inert");
+    const visibleClasses = backBtn.className.split(/\s+/);
+    expect(visibleClasses).toContain("opacity-100");
+    expect(visibleClasses).toContain("translate-y-0");
+    expect(visibleClasses).toContain("pointer-events-auto");
+
+    // Hidden (inert + aria-hidden) while filter sheet is open, still mounted.
+    fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
+    expect(backBtn).toBeInTheDocument();
+    expect(backBtn).toHaveAttribute("aria-hidden", "true");
+    expect(backBtn).toHaveAttribute("inert");
   });
 });
