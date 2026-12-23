@@ -30,7 +30,9 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatCLP(amount: number | null | undefined): string {
-  if (amount === null || amount === undefined) return "Consultar";
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return "Consultar";
+  }
   return `$${amount.toLocaleString("es-CL")} CLP`;
 }
 
