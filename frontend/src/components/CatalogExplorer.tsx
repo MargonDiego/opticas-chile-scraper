@@ -209,8 +209,10 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [fetchFailed, setFetchFailed] = useState(false);
+  const [appendFailed, setAppendFailed] = useState(false);
 
   const [search, setSearch] = useState("");
+  const [searchTrigger, setSearchTrigger] = useState(0);
   const [semanticMode, setSemanticMode] = useState(false);
   const [selectedStore, setSelectedStore] = useState("all");
   const [selectedCategory, setSelectedCategory] = useState("all");
@@ -241,6 +243,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
         setProducts(cached.products);
         setTotalCount(cached.totalCount);
         setFetchFailed(false);
+        setAppendFailed(false);
         setLoading(false);
         return;
       }
@@ -253,8 +256,10 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
 
       if (isAppend) {
         setLoadingMore(true);
+        setAppendFailed(false);
       } else {
         setLoading(true);
+        setAppendFailed(false);
       }
 
       // Supersede whatever is in flight: the newest request always wins.
@@ -288,10 +293,12 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
           }
 
           const data: Product[] = await res.json();
+          if (controller.signal.aborted) return;
           setProducts(data);
           setTotalCount(data.length);
           cacheRef.current.set(cacheKey, { products: data, totalCount: data.length });
           setFetchFailed(false);
+          setAppendFailed(false);
         } else {
           const offset = isAppend ? products.length : 0;
           const params = new URLSearchParams({
@@ -318,6 +325,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
 
           const countHeader = res.headers.get("X-Total-Count");
           const data: Product[] = await res.json();
+          if (controller.signal.aborted) return;
 
           let newTotal = totalCount;
           if (countHeader) {
@@ -339,12 +347,19 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
             cacheRef.current.set(cacheKey, { products: data, totalCount: newTotal });
           }
           setFetchFailed(false);
+          setAppendFailed(false);
         }
       } catch (err) {
         // An aborted request was superseded on purpose — it is not a failure.
         if (controller.signal.aborted) return;
         console.error("Error fetching products:", err);
-        setFetchFailed(true);
+        // Preserve already-loaded products when paginating fails, and stop
+        // IntersectionObserver auto-retry until the user explicitly retries.
+        if (isAppend) {
+          setAppendFailed(true);
+        } else {
+          setFetchFailed(true);
+        }
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -372,7 +387,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
   // When filters change: reload products from offset 0
   useEffect(() => {
     fetchProducts(false);
-  }, [selectedStore, selectedCategory, selectedBrand, dealFilter, onlyInStock, sortBy, semanticMode]);
+  }, [selectedStore, selectedCategory, selectedBrand, dealFilter, onlyInStock, sortBy, semanticMode, searchTrigger]);
 
   // Stop the in-flight request when the component goes away.
   useEffect(() => {
@@ -387,7 +402,14 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     const observer = new IntersectionObserver(
       (entries) => {
         const first = entries[0];
-        if (first.isIntersecting && !loading && !loadingMore && products.length < totalCount && products.length > 0) {
+        if (
+          first.isIntersecting &&
+          !loading &&
+          !loadingMore &&
+          !appendFailed &&
+          products.length < totalCount &&
+          products.length > 0
+        ) {
           fetchProducts(true);
         }
       },
@@ -395,7 +417,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     );
     observer.observe(sentinelRef.current);
     return () => observer.disconnect();
-  }, [loading, loadingMore, products.length, totalCount, fetchProducts]);
+  }, [loading, loadingMore, appendFailed, products.length, totalCount, fetchProducts]);
 
   // Bottom sheet: native <dialog> + showModal() gives the focus trap, the
   // inert background, Escape-to-close and focus restore for free.
@@ -407,6 +429,37 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     } else if (!filterSheetOpen && el.open) {
       el.close();
     }
+  }, [filterSheetOpen]);
+
+  // Native <dialog>.showModal() makes background inert to clicks/focus, but
+  // does not lock document scroll: wheel/touch scroll chaining still scrolls
+  // the page behind the sheet.
+  useEffect(() => {
+    if (!filterSheetOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [filterSheetOpen]);
+
+  // Close the sheet if the viewport grows to lg (>=1024px) where the inline panel takes over.
+  useEffect(() => {
+    if (!filterSheetOpen) return;
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(min-width: 1024px)");
+    if (mql.matches) {
+      setFilterSheetOpen(false);
+      return;
+    }
+    const handleChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setFilterSheetOpen(false);
+    };
+    mql.addEventListener("change", handleChange);
+    return () => mql.removeEventListener("change", handleChange);
   }, [filterSheetOpen]);
 
   useEffect(() => {
@@ -462,12 +515,18 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
 
   const hasActiveFilters = activeFilterCount > 0;
 
+  const handleClearSearch = () => {
+    setSearch("");
+    setSearchTrigger((n) => n + 1);
+  };
+
   const clearAllFilters = () => {
     setSelectedStore("all");
     setSelectedBrand(null);
     setDealFilter("all");
     setOnlyInStock(false);
     setSearch("");
+    setSearchTrigger((n) => n + 1);
   };
 
   const filterPanelProps: FilterPanelProps = {
@@ -506,7 +565,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
             {search && (
               <button
                 type="button"
-                onClick={() => setSearch("")}
+                onClick={handleClearSearch}
                 aria-label="Limpiar campo de búsqueda"
                 className={cn(
                   "absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center",
@@ -587,11 +646,11 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
           })}
         </div>
 
-        {/* Quick horizontal filter chips for deals and stores */}
+        {/* Quick horizontal filter chips for deals and stores (hidden on lg+ where sidebar renders them) */}
         <div
           role="group"
           aria-label="Filtros rápidos"
-          className="flex overflow-x-auto no-scrollbar scroll-smooth gap-1.5 py-0.5 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap items-center"
+          className="flex lg:hidden overflow-x-auto no-scrollbar scroll-smooth gap-1.5 py-0.5 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap items-center"
         >
           {DEAL_FILTERS.slice(1).map((deal) => {
             const isDealActive = dealFilter === deal.id;
@@ -603,6 +662,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
                 onClick={() => setDealFilter(isDealActive ? "all" : deal.id)}
                 className={cn(
                   "h-11 pointer-fine:h-8 px-3 rounded-full text-xs font-medium shrink-0 border transition-colors",
+                  focusRing,
                   isDealActive
                     ? "bg-accent border-primary/40 text-accent-foreground font-semibold"
                     : "bg-card border-border text-muted-foreground hover:text-foreground"
@@ -623,6 +683,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
                 onClick={() => setSelectedStore(isStoreActive ? "all" : store.id)}
                 className={cn(
                   "h-11 pointer-fine:h-8 px-3 rounded-full text-xs font-medium shrink-0 border transition-colors",
+                  focusRing,
                   isStoreActive
                     ? "bg-accent border-primary/40 text-accent-foreground font-semibold"
                     : "bg-card border-border text-muted-foreground hover:text-foreground"
@@ -688,7 +749,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
               aria-pressed={onlyInStock}
               onClick={() => setOnlyInStock((value) => !value)}
               className={cn(
-                "h-9 sm:h-11 inline-flex items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs sm:text-label",
+                "h-11 pointer-fine:h-10 inline-flex items-center gap-1.5 rounded-md border px-2.5 sm:px-3 text-xs sm:text-label",
                 "transition-colors duration-fast ease-out shrink-0",
                 focusRing,
                 onlyInStock
@@ -704,7 +765,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
               value={sortBy}
               onChange={handleSortChange}
               aria-label="Ordenar resultados"
-              className="h-9 sm:h-11 text-xs sm:text-sm min-w-0 flex-1 sm:w-auto sm:min-w-[12rem]"
+              className="h-11 pointer-fine:h-10 text-xs sm:text-sm min-w-0 flex-1 sm:w-auto sm:min-w-[12rem]"
             >
               {SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -788,6 +849,8 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
                           />
                           <span>Cargando más modelos...</span>
                         </>
+                      ) : appendFailed ? (
+                        <span>Reintentar cargar más</span>
                       ) : (
                         <span>
                           Cargar más (
@@ -817,6 +880,16 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
                   Prueba ajustando los filtros de precio, tienda o quitando la
                   marca seleccionada.
                 </p>
+                <div className="mt-5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={clearAllFilters}
+                    className={cn(CONTROL_HEIGHT, "px-4")}
+                  >
+                    Restablecer filtros
+                  </Button>
+                </div>
               </div>
             )}
           </div>
@@ -830,7 +903,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
         aria-modal="true"
         aria-labelledby="titulo-filtros"
         onClick={handleSheetBackdropClick}
-        className="fixed inset-x-0 bottom-0 m-0 max-h-[85dvh] w-full max-w-none overflow-hidden rounded-t-xl rounded-b-none border-0 border-t border-border bg-card p-0 text-card-foreground shadow-overlay"
+        className="fixed inset-x-0 top-auto bottom-0 m-0 max-h-[85dvh] w-full max-w-none overflow-hidden rounded-t-xl rounded-b-none border-0 border-t border-border bg-card p-0 text-card-foreground shadow-overlay"
       >
         <div
           ref={sheetContentRef}
@@ -870,7 +943,13 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
               onClick={() => setFilterSheetOpen(false)}
               className="w-full h-11 text-sm font-semibold rounded-lg"
             >
-              Ver {totalCount.toLocaleString("es-CL")} resultados {activeFilterCount > 0 && `(${activeFilterCount} filtros)`}
+              {loading
+                ? "Actualizando resultados..."
+                : `Ver ${totalCount.toLocaleString("es-CL")} resultados${
+                    activeFilterCount > 0
+                      ? ` (${activeFilterCount} ${activeFilterCount === 1 ? "filtro" : "filtros"})`
+                      : ""
+                  }`}
             </Button>
           </div>
         </div>

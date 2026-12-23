@@ -1,0 +1,581 @@
+import "@testing-library/jest-dom/vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { CatalogExplorer } from "../CatalogExplorer";
+import type { Product } from "../ProductCard";
+
+const API_BASE = "https://api.test";
+const API_KEY = "test-key";
+
+function makeProduct(overrides: Partial<Product> = {}): Product {
+  return {
+    id: overrides.id ?? "p-1",
+    store: overrides.store ?? "gmo",
+    brand: overrides.brand ?? "Ray-Ban",
+    model_name: overrides.model_name ?? "Ray-Ban Aviator Classic",
+    category: overrides.category ?? "sol",
+    url: overrides.url ?? "https://example.com/p-1",
+    current_price_normal: overrides.current_price_normal ?? 129990,
+    current_price_discount: overrides.current_price_discount ?? 99990,
+    current_in_stock: overrides.current_in_stock ?? true,
+    ...overrides,
+  };
+}
+
+function jsonResponse(
+  body: unknown,
+  init: { status?: number; headers?: Record<string, string> } = {}
+) {
+  return new Response(JSON.stringify(body), {
+    status: init.status ?? 200,
+    headers: {
+      "Content-Type": "application/json",
+      ...init.headers,
+    },
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+let lastIntersectionCallback: IntersectionObserverCallback | null = null;
+
+class MockIntersectionObserver {
+  constructor(callback: IntersectionObserverCallback) {
+    lastIntersectionCallback = callback;
+  }
+  observe = vi.fn();
+  unobserve = vi.fn();
+  disconnect = vi.fn();
+}
+
+function setupMatchMedia(initialMatches = false) {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  let matches = initialMatches;
+
+  const mql = {
+    media: "(min-width: 1024px)",
+    get matches() {
+      return matches;
+    },
+    onchange: null,
+    addEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
+      if (type === "change") listeners.add(cb);
+    }),
+    removeEventListener: vi.fn((type: string, cb: (event: MediaQueryListEvent) => void) => {
+      if (type === "change") listeners.delete(cb);
+    }),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  };
+
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: vi.fn(() => mql),
+  });
+
+  return {
+    mql,
+    setMatches(next: boolean) {
+      matches = next;
+      const event = { matches: next, media: mql.media } as MediaQueryListEvent;
+      for (const listener of listeners) listener(event);
+    },
+  };
+}
+
+describe("CatalogExplorer", () => {
+  beforeEach(() => {
+    lastIntersectionCallback = null;
+    // jsdom does not implement showModal/close on HTMLDialogElement or IntersectionObserver.
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    });
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    setupMatchMedia(false);
+    document.documentElement.style.overflow = "";
+    document.body.style.overflow = "";
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("S2: hides the quick filter row from lg up so desktop filters do not render twice", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const quickRow = screen.getByRole("group", { name: "Filtros rápidos" });
+    expect(quickRow.className.split(/\s+/)).toContain("lg:hidden");
+  });
+
+  it("S3: clearing the search input with the X button refetches without the search query", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("search") === "Aviator") {
+        return Promise.resolve(
+          jsonResponse([makeProduct({ id: "p-aviator", model_name: "Aviator Search Hit" })], {
+            headers: { "X-Total-Count": "1" },
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse([makeProduct({ id: "p-all", model_name: "Default Catalog Item" })], {
+          headers: { "X-Total-Count": "1" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Default Catalog Item");
+
+    const searchInput = screen.getByRole("textbox", { name: "Buscar en el catálogo" });
+    fireEvent.change(searchInput, { target: { value: "Aviator" } });
+    fireEvent.submit(searchInput.closest("form")!);
+
+    await screen.findByText("Aviator Search Hit");
+    expect(screen.queryByText("Default Catalog Item")).not.toBeInTheDocument();
+
+    // Switch category while searching so the cleared query key is not cached,
+    // proving the X button actually triggers a refetch without `search`.
+    fireEvent.click(screen.getByRole("button", { name: "Lentes de sol" }));
+    await waitFor(() => {
+      const url = new URL(String(fetchMock.mock.calls.at(-1)![0]));
+      expect(url.searchParams.get("category")).toBe("sol");
+      expect(url.searchParams.get("search")).toBe("Aviator");
+    });
+
+    const callsBeforeClear = fetchMock.mock.calls.length;
+    const clearBtn = screen.getByRole("button", { name: "Limpiar campo de búsqueda" });
+    fireEvent.click(clearBtn);
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(callsBeforeClear);
+    });
+
+    const lastUrl = new URL(String(fetchMock.mock.calls.at(-1)![0]));
+    expect(lastUrl.searchParams.get("search")).toBeNull();
+    expect(lastUrl.searchParams.get("category")).toBe("sol");
+    await screen.findByText("Default Catalog Item");
+  });
+
+  it("S4: shows a reset button in the empty-results state and preserves category and sort when resetting", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store") === "gmo") {
+        return Promise.resolve(jsonResponse([], { headers: { "X-Total-Count": "0" } }));
+      }
+      return Promise.resolve(
+        jsonResponse([makeProduct({ id: "p-recovered", model_name: "Recovered Sunglasses" })], {
+          headers: { "X-Total-Count": "1" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Recovered Sunglasses");
+
+    // Set category and sort (must survive reset).
+    fireEvent.click(screen.getByRole("button", { name: "Lentes de sol" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Ordenar resultados" }), {
+      target: { value: "discount" },
+    });
+
+    // Apply store filter that returns empty results.
+    const quickRow = screen.getByRole("group", { name: "Filtros rápidos" });
+    fireEvent.click(within(quickRow).getByRole("button", { name: "GMO" }));
+
+    await screen.findByText("No se encontraron productos coincidentes");
+
+    // Empty state itself must offer the reset CTA (not only the hidden sidebar).
+    const emptyHeading = screen.getByText("No se encontraron productos coincidentes");
+    const emptyCard = emptyHeading.parentElement!;
+    const resetBtn = within(emptyCard).getByRole("button", { name: "Restablecer filtros" });
+    fireEvent.click(resetBtn);
+
+    await screen.findByText("Recovered Sunglasses");
+
+    const lastUrl = new URL(String(fetchMock.mock.calls.at(-1)![0]));
+    expect(lastUrl.searchParams.get("category")).toBe("sol");
+    expect(lastUrl.searchParams.get("sort_by")).toBe("discount");
+    expect(lastUrl.searchParams.get("store")).toBeNull();
+    expect(lastUrl.searchParams.get("brand")).toBeNull();
+    expect(lastUrl.searchParams.get("deal")).toBeNull();
+    expect(lastUrl.searchParams.get("in_stock")).toBeNull();
+    expect(lastUrl.searchParams.get("search")).toBeNull();
+  });
+
+  it("S5: gives mobile in-stock toggle, sort select, and quick-filter chips at least 44px height classes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const stockBtn = screen.getByRole("button", { name: "En stock" });
+    const stockClasses = stockBtn.className.split(/\s+/);
+    expect(stockClasses).not.toContain("h-9");
+    expect(stockClasses.some((c) => c === "h-11" || c === "min-h-11")).toBe(true);
+
+    const sortSelect = screen.getByRole("combobox", { name: "Ordenar resultados" });
+    const sortClasses = sortSelect.className.split(/\s+/);
+    expect(sortClasses).not.toContain("h-9");
+    expect(sortClasses.some((c) => c === "h-11" || c === "min-h-11")).toBe(true);
+
+    const quickRow = screen.getByRole("group", { name: "Filtros rápidos" });
+    for (const chip of within(quickRow).getAllByRole("button")) {
+      const classes = chip.className.split(/\s+/);
+      expect(classes.some((c) => c === "h-11" || c === "min-h-11")).toBe(true);
+    }
+  });
+
+  it("S6: gives quick-filter chips the shared keyboard focus ring classes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const quickRow = screen.getByRole("group", { name: "Filtros rápidos" });
+    const chips = within(quickRow).getAllByRole("button");
+    expect(chips.length).toBeGreaterThan(0);
+
+    for (const chip of chips) {
+      const classes = chip.className.split(/\s+/);
+      expect(classes).toContain("focus-visible:outline-none");
+      expect(classes).toContain("focus-visible:ring-2");
+      expect(classes).toContain("focus-visible:ring-ring");
+    }
+  });
+
+  it("S7: locks document scroll when the filter bottom sheet opens and restores it on close", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    document.documentElement.style.overflow = "auto";
+    document.body.style.overflow = "scroll";
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("hidden");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar filtros" }));
+    expect(document.documentElement.style.overflow).toBe("auto");
+    expect(document.body.style.overflow).toBe("scroll");
+  });
+
+  it("S8: shows a loading label in the sheet footer button instead of a stale count while fetching", async () => {
+    const pendingFilter = deferred<Response>();
+    let callCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            jsonResponse([makeProduct()], { headers: { "X-Total-Count": "42" } })
+          );
+        }
+        return pendingFilter.promise;
+      })
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
+    const dialog = document.getElementById("panel-filtros")!;
+    expect(within(dialog).getByRole("button", { name: /Ver 42 resultados/i })).toBeInTheDocument();
+
+    // Trigger a refetch inside the sheet and leave it in flight.
+    fireEvent.click(within(dialog).getByRole("button", { name: "GMO" }));
+
+    expect(within(dialog).queryByText(/Ver 42 resultados/i)).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /Actualizando|Cargando/i })
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      pendingFilter.resolve(
+        jsonResponse([makeProduct({ id: "p-gmo", model_name: "GMO Frame" })], {
+          headers: { "X-Total-Count": "7" },
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Ver 7 resultados/i })).toBeInTheDocument();
+    });
+  });
+
+  it("S9: closes the filter bottom sheet when viewport grows to >=1024px", async () => {
+    const media = setupMatchMedia(false);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const openBtn = screen.getByRole("button", { name: "Filtros" });
+    fireEvent.click(openBtn);
+
+    const dialog = document.getElementById("panel-filtros") as HTMLDialogElement;
+    expect(dialog.open).toBe(true);
+    expect(openBtn).toHaveAttribute("aria-expanded", "true");
+
+    act(() => {
+      media.setMatches(true);
+    });
+
+    expect(dialog.open).toBe(false);
+    expect(openBtn).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("S10: shows error state on API 500 and refetches when Reintentar is clicked", async () => {
+    let attempt = 0;
+    const fetchMock = vi.fn(() => {
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.resolve(jsonResponse({ detail: "boom" }, { status: 500 }));
+      }
+      return Promise.resolve(
+        jsonResponse([makeProduct({ id: "p-ok", model_name: "Recovered After 500" })], {
+          headers: { "X-Total-Count": "1" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+
+    await screen.findByText("No pudimos cargar el catálogo");
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+
+    await screen.findByText("Recovered After 500");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("S10: aborts a slow earlier response so it never overwrites a newer result", async () => {
+    const firstDeferred = deferred<Response>();
+    let firstSignal: AbortSignal | undefined;
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store") === "gmo") {
+        return Promise.resolve(
+          jsonResponse([makeProduct({ id: "p-new", model_name: "Fresh GMO Product" })], {
+            headers: { "X-Total-Count": "1" },
+          })
+        );
+      }
+      firstSignal = init?.signal as AbortSignal | undefined;
+      return firstDeferred.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+
+    const quickRow = screen.getByRole("group", { name: "Filtros rápidos" });
+    fireEvent.click(within(quickRow).getByRole("button", { name: "GMO" }));
+
+    await screen.findByText("Fresh GMO Product");
+    expect(firstSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      firstDeferred.resolve(
+        jsonResponse([makeProduct({ id: "p-stale", model_name: "Stale Slow Product" })], {
+          headers: { "X-Total-Count": "1" },
+        })
+      );
+    });
+
+    expect(screen.getByText("Fresh GMO Product")).toBeInTheDocument();
+    expect(screen.queryByText("Stale Slow Product")).not.toBeInTheDocument();
+  });
+
+  it("S10: keeps already-loaded products when Load More fails with a network error", async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.resolve(
+          jsonResponse([makeProduct({ id: "p-1", model_name: "Loaded First Page Item" })], {
+            headers: { "X-Total-Count": "40" },
+          })
+        );
+      }
+      return Promise.reject(new TypeError("Network error"));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Loaded First Page Item");
+
+    fireEvent.click(screen.getByRole("button", { name: /Cargar más/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    expect(screen.getByText("Loaded First Page Item")).toBeInTheDocument();
+    expect(screen.queryByText("No pudimos cargar el catálogo")).not.toBeInTheDocument();
+  });
+
+  it("A: stops IntersectionObserver auto-retry after append failure and retries only on button click", async () => {
+    let callCount = 0;
+    const fetchMock = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return Promise.resolve(
+          jsonResponse([makeProduct({ id: "p-1", model_name: "Loaded First Page Item" })], {
+            headers: { "X-Total-Count": "40" },
+          })
+        );
+      }
+      if (callCount === 2) {
+        return Promise.reject(new TypeError("Network error on append"));
+      }
+      return Promise.resolve(
+        jsonResponse([makeProduct({ id: "p-2", model_name: "Second Page Item" })], {
+          headers: { "X-Total-Count": "40" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Loaded First Page Item");
+
+    fireEvent.click(screen.getByRole("button", { name: /Cargar más/i }));
+
+    const retryBtn = await screen.findByRole("button", { name: /Reintentar cargar más/i });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Triggering intersection again must NOT auto-retry while appendFailed is true.
+    act(() => {
+      lastIntersectionCallback?.(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      );
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    // Explicit click on retry button refetches the next page.
+    fireEvent.click(retryBtn);
+    await screen.findByText("Second Page Item");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("B: anchors the filter bottom sheet dialog to the bottom with top-auto", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct()], { headers: { "X-Total-Count": "1" } })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    const dialog = document.getElementById("panel-filtros")!;
+    expect(dialog.className.split(/\s+/)).toContain("top-auto");
+  });
+
+  it("C: pluralizes active filter count in the sheet footer button", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse([makeProduct()], { headers: { "X-Total-Count": "5" } })
+        )
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Ray-Ban Aviator Classic");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filtros" }));
+    const dialog = document.getElementById("panel-filtros")!;
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "GMO" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Ver 5 resultados \(1 filtro\)/i })).toBeInTheDocument();
+    });
+    expect(within(dialog).queryByText(/\(1 filtros\)/i)).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "-40%" }));
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: /Ver 5 resultados \(2 filtros\)/i })).toBeInTheDocument();
+    });
+  });
+
+  it("D: ProductCard price-history button exposes a 44px hit area via pseudo-element without changing its 28px visual circle", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse([makeProduct({ model_name: "Test Frame" })], {
+          headers: { "X-Total-Count": "1" },
+        })
+      )
+    );
+
+    render(<CatalogExplorer apiBaseUrl={API_BASE} apiKey={API_KEY} />);
+    await screen.findByText("Test Frame");
+
+    const historyBtn = screen.getByRole("button", {
+      name: "Ver historial de precios de Test Frame",
+    });
+    const classes = historyBtn.className.split(/\s+/);
+    expect(classes).toContain("h-7");
+    expect(classes).toContain("w-7");
+    expect(classes).toContain("after:absolute");
+    expect(classes).toContain("after:-inset-2");
+    expect(classes).toContain("after:content-['']");
+  });
+});
