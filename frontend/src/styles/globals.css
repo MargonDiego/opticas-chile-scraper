@@ -59,6 +59,18 @@
    override and the OS media query survive.
    ========================================================================== */
 
+/* Native controls and scrollbars follow the active theme, including a
+   forced .light/.dark choice from the theme toggle (src/lib/theme.ts). */
+:root {
+  color-scheme: light dark;
+}
+:root.light {
+  color-scheme: light;
+}
+:root.dark {
+  color-scheme: dark;
+}
+
 /* Per-store dot hues. One hue per chain, at a mid lightness, so a single
    value reads on the light and the dark canvas alike. */
 :root {
@@ -116,7 +128,7 @@
   --background: 0.185 0.013 250;
   --foreground: 0.955 0.005 235;
   --card: 0.225 0.015 250;
-  --card-foreground: 0.955 0.005 235;
+  --card-foreground: 0.955 0.005 250;
   --on-white: 0.235 0.016 250; /* the well is white in both themes, so the ink is too */
   --popover: 0.225 0.015 250;
   --popover-foreground: 0.955 0.005 235;
