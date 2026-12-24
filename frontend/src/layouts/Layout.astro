@@ -1,6 +1,7 @@
 ---
 import Navbar from "@/components/Navbar.astro";
 import { THEME_BOOT_SCRIPT, THEME_COLORS } from "@/lib/theme";
+import { buildSeoMeta, buildWebsiteJsonLd, serializeJsonLd } from "@/lib/seo";
 import "@/styles/globals.css";
 
 interface Props {
@@ -15,6 +16,18 @@ const description =
 const canonical = Astro.site
   ? new URL(Astro.url.pathname, Astro.site).href
   : Astro.url.href;
+
+const siteUrl = (Astro.site ?? Astro.url).href;
+
+const seoMeta = buildSeoMeta({
+  siteUrl,
+  canonical,
+  title: "Ópticas Chile — Comparador de precios de lentes",
+  description:
+    "Precios reales de armazones y lentes en las ópticas de Chile, actualizados automáticamente. Sin afiliación con las tiendas.",
+});
+
+const websiteJsonLd = serializeJsonLd(buildWebsiteJsonLd(siteUrl));
 
 const year = new Date().getFullYear();
 ---
@@ -40,6 +53,7 @@ const year = new Date().getFullYear();
     <!-- Apply a stored light/dark choice before first paint (no theme flash). -->
     <script is:inline set:html={THEME_BOOT_SCRIPT} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 
     <!--
       Self-hosted Plus Jakarta Sans. No third-party stylesheet in the
@@ -70,19 +84,10 @@ const year = new Date().getFullYear();
     <title>{title}</title>
     <meta name="description" content={description} />
 
-    <meta property="og:type" content="website" />
-    <meta
-      property="og:title"
-      content="Ópticas Chile — Comparador de precios de lentes"
-    />
-    <meta
-      property="og:description"
-      content="Precios reales de armazones y lentes en las ópticas de Chile, actualizados automáticamente. Sin afiliación con las tiendas."
-    />
-    <meta property="og:url" content={canonical} />
-    <meta property="og:locale" content="es_CL" />
-    <meta name="twitter:card" content="summary" />
+    {seoMeta.map((entry) => <meta {...entry} />)}
     <link rel="canonical" href={canonical} />
+    <link rel="sitemap" type="application/xml" href="/sitemap.xml" />
+    <script type="application/ld+json" is:inline set:html={websiteJsonLd} />
   </head>
   <body class="min-h-screen flex flex-col antialiased">
     <a
