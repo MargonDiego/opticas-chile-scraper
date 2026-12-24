@@ -69,6 +69,66 @@ const navLinks = [
         }
       </nav>
 
+      <!-- Theme toggle: cycles system -> light -> dark (src/lib/theme.ts) -->
+      <button
+        type="button"
+        id="boton-tema"
+        data-theme="system"
+        aria-label="Tema: sistema. Cambiar a claro"
+        title="Tema: sistema. Cambiar a claro"
+        class="group flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-foreground transition-colors duration-fast ease-out hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+      >
+        <!-- System -->
+        <svg
+          class="hidden h-5 w-5 group-data-[theme=system]:block"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+        <!-- Light -->
+        <svg
+          class="hidden h-5 w-5 group-data-[theme=light]:block"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2"></path>
+          <path d="M12 20v2"></path>
+          <path d="m4.93 4.93 1.41 1.41"></path>
+          <path d="m17.66 17.66 1.41 1.41"></path>
+          <path d="M2 12h2"></path>
+          <path d="M20 12h2"></path>
+          <path d="m6.34 17.66-1.41 1.41"></path>
+          <path d="m19.07 4.93-1.41 1.41"></path>
+        </svg>
+        <!-- Dark -->
+        <svg
+          class="hidden h-5 w-5 group-data-[theme=dark]:block"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+      </button>
+
       <!-- Mobile menu trigger -->
       <button
         type="button"
@@ -76,7 +136,7 @@ const navLinks = [
         aria-label="Abrir menú"
         aria-expanded="false"
         aria-controls="menu-movil"
-        class="lg:hidden flex h-11 w-11 items-center justify-center rounded-md text-foreground transition-colors duration-fast ease-out hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        class="lg:hidden flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-foreground transition-colors duration-fast ease-out hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
       >
         <svg
           id="icono-menu"
@@ -128,6 +188,12 @@ const navLinks = [
 
 <script>
   import { initNavbarMenu } from "@/lib/navbar-menu";
+  import { initThemeToggle } from "@/lib/theme";
+
+  const botonTema = document.querySelector<HTMLButtonElement>("#boton-tema");
+  if (botonTema) {
+    initThemeToggle(botonTema);
+  }
 
   const boton = document.querySelector<HTMLButtonElement>("#boton-menu");
   const panel = document.querySelector<HTMLElement>("#menu-movil");
