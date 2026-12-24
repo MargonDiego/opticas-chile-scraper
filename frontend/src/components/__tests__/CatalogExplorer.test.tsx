@@ -140,6 +140,9 @@ describe("CatalogExplorer", () => {
     setupMatchMedia(false);
     document.documentElement.style.overflow = "";
     document.body.style.overflow = "";
+    // The catalog mirrors its filters in the URL and reads them on mount, so a
+    // filter clicked in one test must not leak into the next one.
+    window.history.replaceState(null, "", "/");
   });
 
   afterEach(() => {

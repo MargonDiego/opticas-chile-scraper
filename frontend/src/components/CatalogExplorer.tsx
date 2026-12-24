@@ -21,6 +21,12 @@ import {
 import { cn, focusRing, formatPriceFreshness } from "@/lib/utils";
 import { scrollToTop } from "@/lib/scroll-to-top";
 import { lockScroll } from "@/lib/scroll-lock";
+import {
+  parseCatalogUrl,
+  parseProductParam,
+  serializeCatalogUrl,
+  type CatalogUrlState,
+} from "@/lib/catalog-url";
 
 interface Props {
   apiBaseUrl: string;
@@ -228,6 +234,9 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
   const [searchOutOfView, setSearchOutOfView] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [anyExternalDialogOpen, setAnyExternalDialogOpen] = useState(false);
+  // The first fetch waits until the filters have been read from the URL, so a
+  // shared link never fires a wasted request for the default catalog.
+  const [urlReady, setUrlReady] = useState(false);
 
   // In-memory query cache for instant tab/filter switching
   const cacheRef = useRef<Map<string, { products: Product[]; totalCount: number }>>(new Map());
@@ -394,10 +403,75 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
     ]
   );
 
-  // When filters change: reload products from offset 0
+  const currentUrlState = (): CatalogUrlState => ({
+    q: search,
+    semantic: semanticMode,
+    store: selectedStore,
+    category: selectedCategory,
+    brand: selectedBrand,
+    deal: dealFilter,
+    inStock: onlyInStock,
+    sort: sortBy,
+  });
+
+  const catalogHref = (productId: string | null) =>
+    `${window.location.pathname}${serializeCatalogUrl(currentUrlState(), productId)}${window.location.hash}`;
+
+  // Read the shared/bookmarked state once, after hydration (the island is
+  // server-rendered, so window cannot be read during the first render).
   useEffect(() => {
+    const fromUrl = parseCatalogUrl(window.location.search);
+    setSearch(fromUrl.q);
+    setSemanticMode(fromUrl.semantic);
+    setSelectedStore(fromUrl.store);
+    setSelectedCategory(fromUrl.category);
+    setSelectedBrand(fromUrl.brand);
+    setDealFilter(fromUrl.deal);
+    setOnlyInStock(fromUrl.inStock);
+    setSortBy(fromUrl.sort);
+    setActiveHistoryId(parseProductParam(window.location.search));
+    setUrlReady(true);
+  }, []);
+
+  // When filters change: reload products from offset 0 and mirror the state
+  // in the URL. replaceState, so filter tweaks never pile up history entries.
+  useEffect(() => {
+    if (!urlReady) return;
     fetchProducts(false);
-  }, [selectedStore, selectedCategory, selectedBrand, dealFilter, onlyInStock, sortBy, semanticMode, searchTrigger]);
+    window.history.replaceState(window.history.state, "", catalogHref(activeHistoryId));
+  }, [urlReady, selectedStore, selectedCategory, selectedBrand, dealFilter, onlyInStock, sortBy, semanticMode, searchTrigger]);
+
+  // Browser Back/Forward moves between "catalog" and "product open" entries.
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveHistoryId(parseProductParam(window.location.search));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // Opening a product adds a history entry, so the phone's Back button closes
+  // the modal instead of leaving the site.
+  const openHistory = (productId: string) => {
+    setActiveHistoryId(productId);
+    window.history.pushState(
+      { ...(window.history.state ?? {}), catalogProduct: productId },
+      "",
+      catalogHref(productId)
+    );
+  };
+
+  const closeHistory = () => {
+    if (window.history.state?.catalogProduct) {
+      // We pushed this entry: go back to it so no duplicate entry is left.
+      // The popstate handler then clears the open product.
+      window.history.back();
+      return;
+    }
+    // Arrived through a shared link: stay on the site, just drop the product.
+    setActiveHistoryId(null);
+    window.history.replaceState(window.history.state, "", catalogHref(null));
+  };
 
   // Stop the in-flight request when the component goes away.
   useEffect(() => {
@@ -544,7 +618,8 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchProducts(false);
+    // Same path as every filter change: fetch and mirror the search in the URL.
+    setSearchTrigger((n) => n + 1);
   };
 
   const handleRefresh = () => {
@@ -774,7 +849,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
               <span>Filtros</span>
               {activeFilterCount > 0 && (
                 <span className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-sm bg-accent px-1 text-label tabular-nums text-accent-foreground">
-                  <span className="sr-only">{activeFilterCount} filtros activos</span>
+                  <span className="sr-only">{activeFilterCount} {activeFilterCount === 1 ? "filtro activo" : "filtros activos"}</span>
                   <span aria-hidden="true">{activeFilterCount}</span>
                 </span>
               )}
@@ -993,7 +1068,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
                     <ProductCard
                       key={p.id}
                       product={p}
-                      onViewHistory={(id) => setActiveHistoryId(id)}
+                      onViewHistory={openHistory}
                     />
                   ))}
                 </div>
@@ -1128,7 +1203,7 @@ export function CatalogExplorer({ apiBaseUrl, apiKey }: Props) {
       {/* Price History Modal */}
       <PriceHistoryModal
         productId={activeHistoryId}
-        onClose={() => setActiveHistoryId(null)}
+        onClose={closeHistory}
         apiBaseUrl={apiBaseUrl}
         apiKey={apiKey}
       />
