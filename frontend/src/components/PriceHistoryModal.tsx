@@ -3,10 +3,13 @@ import { Dialog } from "./ui/dialog";
 import { buttonVariants } from "./ui/button";
 import { StoreBadge } from "./StoreBadge";
 import { cn, formatCLP, formatPriceFreshness } from "@/lib/utils";
+import { buildProductShareUrl } from "@/lib/catalog-url";
+import { shareLink } from "@/lib/share";
 import {
   Check,
   ExternalLink,
   Glasses,
+  Share2,
   Store,
   Tag,
   TrendingDown,
@@ -121,6 +124,10 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
   const [comparison, setComparison] = useState<ProductComparisonResponse | null>(null);
   const [hoveredPoint, setHoveredPoint] = useState<ChartPoint | null>(null);
   const [activeTab, setActiveTab] = useState<"history" | "compare">("history");
+  const [shareStatus, setShareStatus] = useState<"copied" | "failed" | null>(null);
+  // A share result that resolves after another product opened must not show up there.
+  const currentProductIdRef = useRef(productId);
+  currentProductIdRef.current = productId;
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -134,6 +141,7 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
     setComparison(null);
     setHoveredPoint(null);
     setActiveTab("history");
+    setShareStatus(null);
 
     const scrollContainer = contentRef.current?.closest(".overflow-y-auto");
     if (scrollContainer) {
@@ -256,6 +264,18 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
         }`
       : "Sin mediciones";
 
+  const handleShare = async () => {
+    if (!product || !productId) return;
+    setShareStatus(null);
+    const result = await shareLink({
+      title: `Precio de ${product.model_name}`,
+      text: `Mira el precio de ${product.model_name} en Ópticas Chile`,
+      url: buildProductShareUrl(productId, window.location.href),
+    });
+    if (currentProductIdRef.current !== productId) return;
+    if (result === "copied" || result === "failed") setShareStatus(result);
+  };
+
   return (
     <Dialog
       open={!!productId}
@@ -271,10 +291,12 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
         </span>
       }
       subHeader={
+        <div className="space-y-1">
+        <div className="flex items-center gap-2">
         <div
           role="tablist"
           aria-label="Secciones del historial de precios"
-          className="flex flex-nowrap items-center gap-1.5 sm:gap-2"
+          className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto sm:gap-2"
         >
           <button
             type="button"
@@ -311,6 +333,25 @@ export function PriceHistoryModal({ productId, onClose, apiBaseUrl, apiKey }: Pr
               </span>
             )}
           </button>
+        </div>
+          <button
+            type="button"
+            onClick={handleShare}
+            disabled={!product}
+            aria-label="Compartir este producto"
+            title="Compartir este producto"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-fast ease-out hover:bg-muted hover:text-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          >
+            <Share2 className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+          <p aria-live="polite" className="min-h-0 text-body-sm text-muted-foreground empty:hidden">
+            {shareStatus === "copied"
+              ? "Enlace copiado"
+              : shareStatus === "failed"
+                ? "No se pudo copiar el enlace"
+                : ""}
+          </p>
         </div>
       }
       footer={
