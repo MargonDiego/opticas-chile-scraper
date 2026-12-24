@@ -14,7 +14,7 @@ from src.scrapers.econopticas import EconopticasScraper
 from src.scrapers.karun import KarunScraper
 from src.scrapers.lentesplus import LentesplusScraper
 from src.services.catalog import invalidate_catalog_cache
-from src.services.embedding_text import build_embedding_text
+from src.services.embedding_text import build_embedding_text, with_embedding_prefix
 from src.services.ollama import ollama_service
 
 logger = logging.getLogger(__name__)
@@ -95,7 +95,9 @@ async def execute_scrape_for_store(store: str, max_pages: Optional[int] = None) 
                     logger.warning(f"Skipping embedding for {prod_uid}: empty embedding text.")
                 else:
                     try:
-                        embedding = await ollama_service.get_embedding(embed_text)
+                        embedding = await ollama_service.get_embedding(
+                            with_embedding_prefix(embed_text, "document")
+                        )
                     except Exception as emb_err:
                         logger.warning(f"Embedding generation failed for {prod_uid}: {emb_err}")
 

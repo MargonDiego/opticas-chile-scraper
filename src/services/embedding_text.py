@@ -104,3 +104,34 @@ def build_embedding_text(
         normalize_whitespace(strip_markup(description)),
     ]
     return truncate_at_word_boundary(" ".join(part for part in parts if part))
+
+
+# nomic-embed-text is trained with task prefixes and expects them on every
+# input: queries and documents embedded without them land in the same region
+# and similarities collapse into a narrow band. Other models take plain text.
+# Changing this also invalidates stored embeddings (re-index afterwards).
+_NOMIC_PREFIXES = {
+    "query": "search_query: ",
+    "document": "search_document: ",
+}
+
+
+def with_embedding_prefix(text: str, purpose: str, model: Optional[str] = None) -> str:
+    """Prepare ``text`` for the embedding model as a search query or a product.
+
+    ``purpose`` is "query" (what a user typed) or "document" (a product's
+    ``build_embedding_text`` output). ``model`` defaults to the configured
+    OLLAMA_EMBED_MODEL. Blank text stays blank so callers still skip it.
+    """
+    if purpose not in _NOMIC_PREFIXES:
+        raise ValueError(f"Unknown embedding purpose: {purpose!r}")
+    stripped = (text or "").strip()
+    if not stripped:
+        return ""
+    if model is None:
+        from src.config import settings
+
+        model = settings.OLLAMA_EMBED_MODEL
+    if (model or "").lower().startswith("nomic-embed-text"):
+        return _NOMIC_PREFIXES[purpose] + stripped
+    return stripped
