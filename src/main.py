@@ -50,7 +50,7 @@ from src.services.advisor_nlu import (
     extract_budget_range,
 )
 from src.services.catalog import MIN_VALID_PRICE_CLP, get_cached_catalog, map_product_read
-from src.services.embedding_text import build_embedding_text
+from src.services.embedding_text import build_embedding_text, with_embedding_prefix
 from src.services.ollama import (
     EMPTY_ANSWER_FALLBACK,
     _clean_trailing_sentence,
@@ -61,6 +61,7 @@ from src.services.search import (
     OPTICAL_BRAND_ALIASES,
     apply_deal_filter,
     cosine_distance_to_similarity,
+    build_search_terms,
     expand_and_correct_query,
     lexical_score,
 )
@@ -591,9 +592,12 @@ async def semantic_search(
     known_brands = list({p.brand for p in all_products if p.brand})
 
     # 1. Google-like Typo correction and token expansion
-    corrected_query, search_tokens = expand_and_correct_query(req.query.strip(), known_brands)
+    corrected_query, _ = expand_and_correct_query(req.query.strip(), known_brands)
+    search_terms = build_search_terms(req.query.strip(), known_brands)
 
-    query_vector = await ollama_service.get_embedding(corrected_query)
+    query_vector = await ollama_service.get_embedding(
+        with_embedding_prefix(corrected_query, "query")
+    )
 
     fetch_limit = max(req.limit * 3, 100)
     vector_results_dict: dict[str, float] = {}
@@ -650,7 +654,7 @@ async def semantic_search(
         v_dist = vector_results_dict.get(mapped.id)
         vector_score = max(0.0, (1.0 - v_dist) * 80.0) if v_dist is not None else 0.0
 
-        total_score = lexical_score(search_tokens, mapped) + vector_score
+        total_score = lexical_score(search_terms, mapped) + vector_score
         if vector_results_dict:
             # Vector ranking is authoritative: rows outside the vector
             # candidate set only survive on lexical evidence.
@@ -782,7 +786,7 @@ async def _prepare_advisor(req: AdvisorChatRequest, session: AsyncSession) -> _A
                 if syn not in search_terms:
                     search_terms.append(syn)
 
-    query_vector = await ollama_service.get_embedding(req.message)
+    query_vector = await ollama_service.get_embedding(with_embedding_prefix(req.message, "query"))
     stmt = select(Product).options(selectinload(Product.price_snapshots))
 
     if target_store:
@@ -1374,7 +1378,7 @@ async def reindex_embeddings(
                 failed_no_text += 1
                 continue
 
-            vector = await ollama_service.get_embedding(text)
+            vector = await ollama_service.get_embedding(with_embedding_prefix(text, "document"))
             if not vector:
                 logger.warning("Re-index could not embed product %s.", product_id)
                 failed_embedding += 1
