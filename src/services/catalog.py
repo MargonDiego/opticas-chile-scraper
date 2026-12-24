@@ -18,6 +18,11 @@ _CATALOG_CACHE = {
 _CACHE_LOCK = asyncio.Lock()
 
 
+# Prices below this are placeholders, test items or scraping anomalies. The API
+# hides them in responses and must ignore them when sorting or filtering.
+MIN_VALID_PRICE_CLP = 1000
+
+
 def invalidate_catalog_cache() -> None:
     """Clear memory cache so subsequent requests load fresh catalog data."""
     _CATALOG_CACHE["products"] = []
@@ -36,8 +41,8 @@ def map_product_read(prod: Product) -> ProductRead:
     in_stock = prod.current_in_stock if prod.current_in_stock is not None else (latest.is_in_stock if latest else None)
 
     # Sanitize unrealistic prices (< 1,000 CLP are placeholders, test items or anomalies)
-    price_normal = raw_normal if (raw_normal and raw_normal >= 1000) else None
-    price_discount = raw_discount if (raw_discount and raw_discount >= 1000) else None
+    price_normal = raw_normal if (raw_normal and raw_normal >= MIN_VALID_PRICE_CLP) else None
+    price_discount = raw_discount if (raw_discount and raw_discount >= MIN_VALID_PRICE_CLP) else None
 
     return ProductRead(
         id=prod.id,

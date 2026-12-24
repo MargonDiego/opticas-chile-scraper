@@ -49,7 +49,7 @@ from src.services.advisor_nlu import (
     detect_store,
     extract_budget_range,
 )
-from src.services.catalog import get_cached_catalog, map_product_read
+from src.services.catalog import MIN_VALID_PRICE_CLP, get_cached_catalog, map_product_read
 from src.services.embedding_text import build_embedding_text
 from src.services.ollama import (
     EMPTY_ANSWER_FALLBACK,
@@ -312,31 +312,33 @@ async def get_products(
     if in_stock is True:
         conditions.append(Product.current_in_stock.is_(True))
 
-    effective_price = func.coalesce(Product.current_price_discount, Product.current_price_normal, 0)
+    # Mirror map_product_read: a price under the floor is treated as missing, so
+    # sorting and filtering agree with what the response shows.
+    valid_discount = case(
+        (Product.current_price_discount >= MIN_VALID_PRICE_CLP, Product.current_price_discount),
+        else_=None,
+    )
+    valid_normal = case(
+        (Product.current_price_normal >= MIN_VALID_PRICE_CLP, Product.current_price_normal),
+        else_=None,
+    )
+    # NULL when the product has no valid price; NULL never matches a filter.
+    effective_price = func.coalesce(valid_discount, valid_normal)
     if min_price is not None:
         conditions.append(effective_price >= min_price)
     if max_price is not None:
         conditions.append(effective_price <= max_price)
 
+    # NULL unless both prices are valid, so a corrupt discount never counts as a deal.
+    discount_pct = (valid_normal - valid_discount) * 100.0 / valid_normal
+
     if deal == "disc-40":
-        conditions.append(Product.current_price_discount.isnot(None))
-        conditions.append(Product.current_price_normal.isnot(None))
-        conditions.append(Product.current_price_normal > 0)
-        conditions.append(
-            ((Product.current_price_normal - Product.current_price_discount) * 100.0 / Product.current_price_normal) >= 40.0
-        )
+        conditions.append(discount_pct >= 40.0)
     elif deal == "disc-20":
-        conditions.append(Product.current_price_discount.isnot(None))
-        conditions.append(Product.current_price_normal.isnot(None))
-        conditions.append(Product.current_price_normal > 0)
-        conditions.append(
-            ((Product.current_price_normal - Product.current_price_discount) * 100.0 / Product.current_price_normal) >= 20.0
-        )
+        conditions.append(discount_pct >= 20.0)
     elif deal == "under-50k":
-        conditions.append(effective_price > 0)
         conditions.append(effective_price < 50000)
     elif deal == "under-100k":
-        conditions.append(effective_price > 0)
         conditions.append(effective_price < 100000)
 
     if search and search.strip():
@@ -361,41 +363,13 @@ async def get_products(
             conditions.append(or_(*token_clauses))
 
     order_clauses = []
+    # Products without a valid price always go last, whatever the direction.
     if sort_by == "price-asc":
-        effective_sort_price = case(
-            (
-                (Product.current_price_discount.isnot(None)) & (Product.current_price_discount > 0),
-                Product.current_price_discount
-            ),
-            (
-                (Product.current_price_normal.isnot(None)) & (Product.current_price_normal > 0),
-                Product.current_price_normal
-            ),
-            else_=99999999
-        )
-        order_clauses.append(effective_sort_price.asc())
+        order_clauses.append(func.coalesce(effective_price, 99999999).asc())
     elif sort_by == "price-desc":
-        effective_sort_price = case(
-            (
-                (Product.current_price_discount.isnot(None)) & (Product.current_price_discount > 0),
-                Product.current_price_discount
-            ),
-            (
-                (Product.current_price_normal.isnot(None)) & (Product.current_price_normal > 0),
-                Product.current_price_normal
-            ),
-            else_=0
-        )
-        order_clauses.append(effective_sort_price.desc())
+        order_clauses.append(func.coalesce(effective_price, 0).desc())
     elif sort_by == "discount":
-        discount_expr = case(
-            (
-                (Product.current_price_discount.isnot(None)) & (Product.current_price_normal > 0),
-                (Product.current_price_normal - Product.current_price_discount) * 1.0 / Product.current_price_normal
-            ),
-            else_=0.0
-        )
-        order_clauses.append(discount_expr.desc())
+        order_clauses.append(func.coalesce(discount_pct, 0.0).desc())
     elif sort_by == "recent":
         order_clauses.append(Product.updated_at.desc())
     else:
