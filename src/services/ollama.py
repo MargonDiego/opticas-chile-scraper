@@ -147,26 +147,62 @@ class OllamaService:
         if not text or not text.strip():
             return None
 
-        payload = {
+        prompt = text.strip()
+        # /api/embed truncates to the model context; the legacy /api/embeddings
+        # rejects long input on small-context models (paraphrase-multilingual
+        # has 128 tokens) and is only kept for Ollama builds older than 0.3.
+        embed_payload = {
             "model": self.embed_model,
-            "prompt": text.strip(),
+            "input": prompt,
+            "truncate": True,
+            "keep_alive": "30m",
+        }
+        legacy_payload = {
+            "model": self.embed_model,
+            "prompt": prompt,
             "keep_alive": "30m",
         }
 
         for base in self._get_candidate_urls():
-            url = f"{base}/api/embeddings"
             try:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=1.5)) as client:
-                    res = await client.post(url, json=payload)
+                    res = await client.post(f"{base}/api/embed", json=embed_payload)
                     if res.status_code == 200:
                         self._working_url = base
-                        data = res.json()
-                        return data.get("embedding")
+                        embeddings = res.json().get("embeddings") or []
+                        return self._checked_dimension(embeddings[0] if embeddings else None)
+                    if res.status_code != 404:
+                        logger.warning(
+                            f"Ollama /api/embed failed on {base} "
+                            f"({res.status_code}): {res.text[:200]}"
+                        )
+                        continue
+                    res = await client.post(f"{base}/api/embeddings", json=legacy_payload)
+                    if res.status_code == 200:
+                        self._working_url = base
+                        return self._checked_dimension(res.json().get("embedding"))
             except Exception as e:
                 logger.debug(f"Ollama embedding attempt failed on {base}: {e}")
                 continue
 
         return None
+
+    def _checked_dimension(self, vector: Optional[List[float]]) -> Optional[List[float]]:
+        """Drop vectors the pgvector column cannot store.
+
+        A model whose output size differs from EMBEDDING_DIMENSION would make
+        every UPDATE fail; returning None lets the reindex report it as a
+        failed batch (503) instead of a database error.
+        """
+        if not vector:
+            return None
+        if len(vector) != settings.EMBEDDING_DIMENSION:
+            logger.error(
+                f"Embedding model {self.embed_model} returned {len(vector)} dimensions, "
+                f"expected EMBEDDING_DIMENSION={settings.EMBEDDING_DIMENSION}"
+            )
+            return None
+        return vector
 
     async def ask_advisor(
         self,

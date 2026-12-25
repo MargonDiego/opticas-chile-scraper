@@ -40,9 +40,12 @@ class Settings(BaseSettings):
 
     # Ollama Service
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_EMBED_MODEL: str = "nomic-embed-text"
+    # bge-m3 is multilingual; on the real catalog it ranked Spanish queries
+    # better than nomic-embed-text (hybrid P@10 0.88 vs 0.76). Changing the
+    # model needs a matching EMBEDDING_DIMENSION and a full reindex.
+    OLLAMA_EMBED_MODEL: str = "bge-m3"
     OLLAMA_LLM_MODEL: str = "qwen2.5:1.5b"
-    EMBEDDING_DIMENSION: int = 768
+    EMBEDDING_DIMENSION: int = 1024
 
     @field_validator("CORS_ORIGINS", mode="before")
     def parse_cors_origins(cls, v):

@@ -1,6 +1,7 @@
 import os
 import logging
-from typing import AsyncGenerator
+import re
+from typing import AsyncGenerator, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
@@ -34,6 +35,52 @@ async_session_factory = sessionmaker(
 )
 
 
+_VECTOR_TYPE_RE = re.compile(r"^vector\((\d+)\)$")
+
+
+def embedding_dimension_migration(current_type: Optional[str], dimension: int) -> Optional[str]:
+    """Return the SQL that resizes products.embedding, or None if it already fits.
+
+    ``create_all`` never alters an existing column, so a new embedding model
+    with another output size needs this explicit retype. Stored vectors belong
+    to the previous model and cannot be compared with new ones, so they are
+    cleared (``USING NULL``); the reindex endpoint rebuilds them.
+    """
+    if not isinstance(dimension, int) or dimension <= 0:
+        raise ValueError(f"EMBEDDING_DIMENSION must be a positive integer, got {dimension!r}")
+    if not current_type:
+        return None
+    match = _VECTOR_TYPE_RE.match(current_type.strip())
+    if not match or int(match.group(1)) == dimension:
+        return None
+    return f"ALTER TABLE products ALTER COLUMN embedding TYPE vector({dimension}) USING NULL"
+
+
+async def ensure_embedding_dimension(conn, dimension: int) -> bool:
+    """Retype products.embedding to ``dimension`` when it differs (PostgreSQL only).
+
+    Returns True when the column was altered, which means every product now
+    needs ``POST /api/admin/embeddings/reindex``.
+    """
+    result = await conn.execute(
+        text(
+            "SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+            "WHERE a.attrelid = to_regclass('products') AND a.attname = 'embedding' "
+            "AND NOT a.attisdropped"
+        )
+    )
+    current_type = result.scalar()
+    sql = embedding_dimension_migration(current_type, dimension)
+    if sql is None:
+        return False
+    await conn.execute(text(sql))
+    logger.warning(
+        f"products.embedding changed from {current_type} to vector({dimension}); "
+        "all stored embeddings were cleared. Run POST /api/admin/embeddings/reindex."
+    )
+    return True
+
+
 async def init_db() -> None:
     """Initialize tables and create pgvector extension if on PostgreSQL."""
     async with engine.begin() as conn:
@@ -45,6 +92,9 @@ async def init_db() -> None:
                 logger.warning(f"Could not enable vector extension: {e}")
 
         await conn.run_sync(SQLModel.metadata.create_all)
+
+        if settings.DATABASE_URL.startswith("postgresql"):
+            await ensure_embedding_dimension(conn, settings.EMBEDDING_DIMENSION)
 
         # Composite index on price_snapshots (product_id, scraped_at DESC) for sub-5ms catalog queries
         try:
