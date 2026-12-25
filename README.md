@@ -39,7 +39,7 @@ flowchart TD
     end
 
     subgraph AILayer [Ollama & Embeddings]
-        OllamaEmbed[Ollama nomic-embed-text]
+        OllamaEmbed[Ollama bge-m3]
         OllamaLLM[Ollama llama3 / qwen2.5]
     end
 
@@ -123,7 +123,7 @@ in order:
 
 Whitespace is collapsed to single spaces, empty parts are dropped, and the
 result is truncated at `MAX_EMBEDDING_TEXT_CHARS` (1200) on a word boundary.
-`nomic-embed-text` accepts far more than the old 150-character limit, so the
+`bge-m3` accepts far more than the old 150-character limit, so the
 *intent* is to keep enough context for a descriptive query (for example
 `"armazon infantil"`) to match a product whose evidence only says
 `"Polaroid Kids (4-8 años)"`. That is a hypothesis, not a measured result: it
@@ -133,8 +133,27 @@ it. The scraper and the re-index compose this string from the same fields for
 the same row (the scraper embeds the value it is about to persist), so both
 writers of the vector column agree.
 
-**Changing the composition invalidates every stored embedding.** After any edit
-to that module, re-index the catalog with a keyset cursor and page until `done`
+**Changing the composition or the model invalidates every stored embedding.**
+
+The default model is `bge-m3` (multilingual, 1024 dimensions). On a 1,857
+product sample of the real catalog it ranked Spanish queries better than
+`nomic-embed-text` (hybrid precision@10 0.88 vs 0.76 over 10 queries).
+`OLLAMA_EMBED_MODEL` and `EMBEDDING_DIMENSION` must always change together:
+
+1. Pull the model on the Ollama host first: `ollama pull bge-m3`.
+2. Set both variables (`OLLAMA_EMBED_MODEL=bge-m3`, `EMBEDDING_DIMENSION=1024`)
+   and deploy. On startup, `init_db` retypes `products.embedding` to the new
+   dimension with `USING NULL`, which clears every stored vector. Until the
+   re-index finishes, semantic search runs lexical-only.
+3. Re-index the whole catalog.
+
+A vector whose size differs from `EMBEDDING_DIMENSION` is rejected by
+`OllamaService.get_embedding`, so a mismatched pair shows up as a `503` from
+the re-index instead of a database error. Embeddings are requested from
+`/api/embed` with `truncate: true` (falling back to the legacy `/api/embeddings`
+on Ollama builds without it).
+
+After any edit to the composition module or the model, re-index the catalog with a keyset cursor and page until `done`
 is true:
 
 ```bash
