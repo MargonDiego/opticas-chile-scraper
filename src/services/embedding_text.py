@@ -12,7 +12,7 @@ Changing anything in this module invalidates every stored embedding: run
 import re
 from typing import Optional
 
-# nomic-embed-text accepts up to 8192 tokens (roughly 30k characters), so the
+# bge-m3 (like nomic-embed-text before it) accepts up to 8192 tokens, so the
 # old 150-character cap was discarding almost all product context and made
 # descriptive queries ("armazon infantil") unable to match model names such as
 # "Polaroid Kids (4-8 años)". 1200 characters holds a full product name plus a

@@ -181,6 +181,12 @@ class OllamaService:
                     if res.status_code == 200:
                         self._working_url = base
                         return self._checked_dimension(res.json().get("embedding"))
+                    # A 404 on both endpoints usually means the model was never
+                    # pulled on this host ("model ... not found").
+                    logger.warning(
+                        f"Ollama embedding failed on {base} for model {self.embed_model} "
+                        f"({res.status_code}): {res.text[:200]}"
+                    )
             except Exception as e:
                 logger.debug(f"Ollama embedding attempt failed on {base}: {e}")
                 continue

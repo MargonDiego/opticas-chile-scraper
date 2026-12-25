@@ -91,6 +91,19 @@ async def test_an_ollama_error_returns_none(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_model_that_was_never_pulled_is_logged_by_name(monkeypatch, caplog):
+    """/api/embed answers 404 for a missing model too; the fallback must not hide it."""
+    missing = {"error": f"model \"{ollama_service.embed_model}\" not found, try pulling it first"}
+    handler, _ = _recorder({"/api/embed": (404, missing), "/api/embeddings": (404, missing)})
+    _patch_ollama_http(monkeypatch, handler)
+
+    with caplog.at_level("WARNING", logger="src.services.ollama"):
+        assert await ollama_service.get_embedding("Oakley Holbrook") is None
+
+    assert "not found, try pulling it first" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_blank_text_makes_no_request(monkeypatch):
     handler, calls = _recorder({})
     _patch_ollama_http(monkeypatch, handler)
